@@ -1,0 +1,142 @@
+#!/bin/sh
+# outpost: open a project on a remote host in your Neovim.
+#
+#   outpost <host> [dir]            connect (provisions the host on first use)
+#   outpost --sync <host> [dir]     connect, pushing the local setup first
+#   outpost attach <host> <name>    attach to a running session by name
+#   outpost list <host>             sessions running on the host
+#   outpost restart <host> <name>   restart a session with the current setup
+#   outpost stop <host> <name>      stop a session
+#       --force after stop or restart: even if a display is attached, or it
+#       has unsaved changes or programs running
+#
+# The session keeps running on the host when you close the display with
+# :detach or by closing the terminal; connect again to pick up where you left
+# off. If the connection is lost, outpost reconnects by itself.
+
+set -eu
+
+here=$(dirname "$(readlink -f "$0")")
+cli="$here/../scripts/cli.lua"
+nvim=${OUTPOST_NVIM:-nvim}
+connect_cmd=connect
+resume=0
+
+usage() {
+    sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'
+}
+
+sock=""
+ctl=""
+host=""
+name=""
+dir=""
+link=""
+
+# connect [cli options...]: sets sock, ctl, host, name, dir. Returns the cli's
+# exit code (3: the session to reattach to has ended).
+connect() {
+    result=$("$nvim" -l "$cli" "${connect_cmd:-connect}" "$@") || return $?
+    connect_cmd=connect
+    sock=$(printf '%s' "$result" | cut -f1)
+    ctl=$(printf '%s' "$result" | cut -f2)
+    host=$(printf '%s' "$result" | cut -f3)
+    name=$(printf '%s' "$result" | cut -f4)
+    dir=$(printf '%s' "$result" | cut -f5)
+    link=$(printf '%s' "$result" | cut -f6)
+}
+
+tunnel_up() {
+    [ -n "$ctl" ] && ssh -S "$ctl" -O check "$host" >/dev/null 2>&1
+}
+
+errfile=""
+cleanup() {
+    [ -n "$errfile" ] && rm -f "$errfile"
+    if [ -n "$ctl" ]; then
+        ssh -S "$ctl" -O exit "$host" >/dev/null 2>&1 || true
+        rm -f "$sock"
+    fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
+case "${1:-}" in
+    "" | -h | --help)
+        usage
+        exit 0
+        ;;
+    list | stop)
+        exec "$nvim" -l "$cli" "$@"
+        ;;
+    attach)
+        [ $# -ge 3 ] || { usage; exit 2; }
+        connect_cmd=attach
+        shift
+        ;;
+    resume)
+        # resume <host> <session> <dir> <link>, used by outpost-nvim
+        [ $# -ge 5 ] || { usage; exit 2; }
+        host=$2 name=$3 dir=$4 link=$5
+        resume=1
+        ;;
+    restart)
+        [ $# -ge 3 ] || { usage; exit 2; }
+        restart_dir=$("$nvim" -l "$cli" "$@")
+        shift
+        [ "$1" = "--force" ] && shift
+        set -- "$1" "$restart_dir"
+        ;;
+esac
+
+# reconnect: get back to the session after the connection was lost, trying
+# until it works (Ctrl-C stops), or exit when the session has ended.
+reconnect() {
+    printf 'outpost: connection to %s lost; the session keeps running.\n' "$host" >&2
+    printf 'outpost: reconnecting (Ctrl-C to stop)...\n' >&2
+    delay=1
+    attempt=0
+    errfile=$(mktemp)
+    while :; do
+        attempt=$((attempt + 1))
+        code=0
+        # --link: come back to the session the display was last showing, which
+        # is not $name if it switched sessions on the host
+        # not in $( ): connect sets the variables the display loop uses
+        connect --reattach "$name" --link "$link" "$host" "$dir" 2>"$errfile" || code=$?
+        if [ "$code" -eq 0 ]; then
+            rm -f "$errfile"
+            printf 'outpost: reconnected to %s.\n' "$host" >&2
+            return 0
+        fi
+        if [ "$code" -eq 3 ]; then
+            rm -f "$errfile"
+            printf 'outpost: the session has ended.\n' >&2
+            ctl=""
+            exit 0
+        fi
+        reason=$(grep -v ': connecting$' "$errfile" | tail -n 1 | sed 's/^outpost: //')
+        printf 'outpost: attempt %d failed (%s); trying again in %ds\n' "$attempt" "${reason:-no answer}" "$delay" >&2
+        sleep "$delay"
+        [ "$delay" -lt 15 ] && delay=$((delay * 2))
+    done
+}
+
+if [ "$resume" = 1 ]; then
+    # from outpost-nvim: a window handed to a session lost its connection
+    reconnect
+else
+    connect "$@"
+fi
+
+while :; do
+    "$nvim" --remote-ui --server "$sock" || true
+
+    # The display closed. With the tunnel still up that was on purpose
+    # (:detach, :qa, the terminal closing): done. With the tunnel gone, the
+    # connection was lost: the session is still running, so get back to it.
+    if tunnel_up; then
+        break
+    fi
+    reconnect
+done

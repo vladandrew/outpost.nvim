@@ -1,0 +1,81 @@
+#!/bin/sh
+# Stand-in for ssh in the test suite. The "host" is this machine with HOME set
+# to $OUTPOST_FAKE_HOME, so the whole connect flow runs without a network:
+#   ssh [opts] host command...     runs the command in the fake home
+#   ssh -L local:remote ...        the forward becomes a symlink to the socket
+#   ssh -f ...                     the command runs in the background
+#   ssh -S ctl -O exit host        stops a backgrounded command
+#   host "unreachable"             fails the way a dead host does
+# rsync works through it too (it runs `rsync --server` as the command).
+
+fwd=""
+back=""
+ctl=""
+op=""
+bg=0
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -S) ctl=$2; shift 2 ;;
+        -L) fwd=$2; shift 2 ;;
+        -R) back=$2; shift 2 ;;
+        -O) op=$2; shift 2 ;;
+        -o | -l | -p | -i | -F) shift 2 ;;
+        -f | -fN) bg=1; shift ;;
+        --) shift; break ;;
+        -*) shift ;;
+        *) break ;;
+    esac
+done
+host=$1
+shift
+
+if [ "$host" = "unreachable" ]; then
+    echo "ssh: connect to host unreachable port 22: No route to host" >&2
+    exit 255
+fi
+
+if [ -n "$op" ]; then
+    if [ "$op" = "exit" ] && [ -f "$ctl" ]; then
+        # the command with it, as a closing connection takes the remote side down
+        pid=$(cat "$ctl")
+        for child in $(pgrep -P "$pid"); do
+            pkill -P "$child" 2>/dev/null
+            kill "$child" 2>/dev/null
+        done
+        kill "$pid" 2>/dev/null
+        rm -f "$ctl"
+    fi
+    if [ "$op" = "forward" ] && [ -n "$back" ]; then
+        # a socket on the "host" that leads to one on this machine
+        [ -f "$ctl" ] || exit 255
+        ln -sf "${back#*:}" "${back%%:*}"
+    fi
+    if [ "$op" = "check" ]; then
+        [ -f "$ctl" ] && kill -0 "$(cat "$ctl")" 2>/dev/null || exit 255
+    fi
+    exit 0
+fi
+
+HOME=$OUTPOST_FAKE_HOME
+export HOME
+unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME NVIM_APPNAME
+PATH="$HOME/bin:$PATH"
+export PATH
+cd "$HOME" || exit 255
+
+local_sock=""
+if [ -n "$fwd" ]; then
+    local_sock=${fwd%%:*}
+    ln -sf "${fwd#*:}" "$local_sock"
+fi
+
+if [ "$bg" = 1 ]; then
+    (
+        sh -c "$*" >/dev/null 2>&1
+        rm -f "$ctl" "$local_sock"
+    ) &
+    [ -n "$ctl" ] && echo $! >"$ctl"
+    exit 0
+fi
+
+exec sh -c "$*"

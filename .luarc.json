@@ -1,0 +1,24 @@
+{
+    "$schema": "https://raw.githubusercontent.com/LuaLS/lua-language-server/master/doc/3rd/schema.json",
+    "runtime": {
+        "version": "LuaJIT"
+    },
+    "workspace": {
+        "library": [
+            "$VIMRUNTIME/lua",
+            "${3rd}/luv/library"
+        ],
+        "checkThirdParty": false,
+        "ignoreDir": [
+            "deps"
+        ]
+    },
+    "diagnostics": {
+        "globals": [
+            "vim",
+            "MiniTest",
+            "reset_outpost",
+            "fake_elf"
+        ]
+    }
+}

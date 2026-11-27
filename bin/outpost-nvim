@@ -1,0 +1,41 @@
+#!/bin/sh
+# outpost-nvim: start Neovim so that a window handed to an outpost session
+# comes back when its connection drops (suspend, network change). Use it in
+# place of nvim, e.g. `alias nvim=outpost-nvim`.
+#
+# With open = "replace" (the default) the window becomes the session's display
+# and this Neovim exits. When that display later closes, this tells apart a
+# deliberate close (:detach, :qa: the tunnel is still up) from a lost
+# connection (the tunnel is gone), and in the second case reconnects to the
+# same session in this terminal.
+
+here=$(dirname "$(readlink -f "$0")")
+nvim=${OUTPOST_NVIM:-nvim}
+
+# the same private directory outpost keeps its sockets in
+if [ -n "${XDG_RUNTIME_DIR:-}" ]; then
+    run="$XDG_RUNTIME_DIR/outpost"
+else
+    run="${TMPDIR:-/tmp}/outpost-$(id -u)"
+fi
+mkdir -p "$run" 2>/dev/null && chmod 700 "$run" 2>/dev/null
+[ -d "$run" ] && [ -O "$run" ] || exec "$nvim" "$@"
+
+# outpost writes this only when it hands the window over:
+# host, session, directory, link id and tunnel control socket, tab separated
+record="$run/handover-$$"
+rm -f "$record"
+OUTPOST_HANDOVER=$record "$nvim" "$@"
+code=$?
+[ -f "$record" ] || exit "$code"
+
+tab=$(printf '\t')
+IFS=$tab read -r host name dir link ctl <"$record"
+rm -f "$record"
+[ -n "$host" ] && [ -n "$name" ] && [ -n "$link" ] || exit "$code"
+
+# still up: the display was closed on purpose
+if [ -n "$ctl" ] && ssh -S "$ctl" -O check "$host" >/dev/null 2>&1; then
+    exit 0
+fi
+OUTPOST_NVIM=$nvim exec "$here/outpost" resume "$host" "$name" "$dir" "$link"

@@ -1,0 +1,309 @@
+*outpost.txt*    Your Neovim, running on a remote machine
+
+==============================================================================
+CONTENTS                                                    *outpost-contents*
+
+    Introduction ............................ |outpost-introduction|
+    Requirements ............................ |outpost-requirements|
+    Usage ................................... |outpost-usage|
+    Commands ................................ |outpost-commands|
+    Configuration ........................... |outpost-configuration|
+    What happens on the host ................ |outpost-remote-layout|
+    Sessions ................................ |outpost-sessions|
+    Clipboard ............................... |outpost-clipboard|
+    Command line ............................ |outpost-cli|
+    Health .................................. |outpost-health|
+    Limits .................................. |outpost-limits|
+
+==============================================================================
+INTRODUCTION                                            *outpost-introduction*
+
+outpost.nvim opens a project on a remote machine in your own Neovim setup.
+
+The editor itself (config, plugins, language servers, terminals) runs on the
+host as a headless Neovim. Your local Neovim attaches to it as the display,
+through an ssh-forwarded socket (|--remote-ui|). Nothing is copied back and
+forth while you edit.
+
+On the first connection outpost installs a matching Neovim on the host and
+ships your config and a set of command-line tools. Later connections only
+send what changed.
+
+==============================================================================
+REQUIREMENTS                                            *outpost-requirements*
+
+Local machine:
+- Neovim 0.10 or newer
+- ssh and rsync
+- key-based ssh access to the host that works without a prompt (an ssh agent,
+  or a key without a passphrase)
+
+Host:
+- Linux on x86_64 or arm64
+- rsync and tar
+- a libc new enough for the official Neovim release builds
+
+No root access is needed on the host.
+
+==============================================================================
+USAGE                                                          *outpost-usage*
+
+With lazy.nvim: >lua
+    {
+        "vladandrew/outpost.nvim",
+        cmd = "Outpost",
+        opts = {},
+    }
+<
+Then: >vim
+    :Outpost
+<
+picks from recent projects and hosts, or directly: >vim
+    :Outpost connect myhost ~/projects/thing
+<
+Hosts are completed from `~/.ssh/config`, and the directory argument is
+completed with <Tab> from the directories on the host. The plugin works
+without calling `setup()`; call it only to change options.
+
+By default the window you run the command in becomes the remote session
+(see `open` in |outpost-configuration|). Because the local Neovim behind it
+exits, this is refused while it has unsaved changes or a terminal that is
+running something. Come back with |:detach|, which
+closes the window and leaves the session running on the host.
+
+==============================================================================
+COMMANDS                                                    *outpost-commands*
+
+                                                                    *:Outpost*
+:Outpost
+    Pick what to open: a session running on a recently used host, a recently
+    opened project, or a host to type a directory for.
+
+                                                             *:Outpost-browse*
+:Outpost browse {host} [dir]
+    Walk through the directories on {host}, starting at [dir] (default: the
+    remote home), and connect to the one you choose.
+
+                                                            *:Outpost-connect*
+:Outpost connect {host} [dir]
+    Provision {host} if needed, start (or find) the session for [dir] and
+    show it. [dir] defaults to the remote home directory.
+
+                                                               *:Outpost-sync*
+:Outpost sync {host}
+    Push the local setup to {host} now, even when nothing seems to have
+    changed. Running sessions keep their old config until restarted.
+
+                                                               *:Outpost-list*
+:Outpost list {host}
+    Show the sessions running on {host}, with the directory each was started
+    in, whether a display is attached, and whether it runs an older setup.
+
+                                                             *:Outpost-attach*
+:Outpost attach {host} {session}
+    Attach to a running session by name (completed with <Tab>), whatever
+    directory it is in by now.
+
+                                                            *:Outpost-restart*
+:Outpost restart[!] {host} {session}
+    Stop a session and connect to its directory again, so it loads the
+    current setup. Its layout comes back (see |outpost-layout|). Refused in
+    the same cases as |:Outpost-stop|, unless forced with `!`.
+
+                                                               *:Outpost-stop*
+:Outpost stop[!] {host} {session}
+    Stop a session. It is left running, and you are told why, when stopping
+    it would take something with it: a display that is attached, unsaved
+    changes (the files are named), or programs running in its terminals. A
+    session that does not answer is also left running: it may only be
+    waiting at a prompt in a display. With `!` it is stopped anyway: asked to
+    quit, and if it does not, its process is ended. The layout is kept.
+
+                                                             *:Outpost-reload*
+:Outpost reload {host} [session]
+    After outpost itself was updated: sync, then load its new runtime into
+    the sessions running on the host (or just {session}). Buffers, windows,
+    terminals and displays stay as they are. Changes to your own config
+    still need |:Outpost-restart|. Inside a session, `:Outpost reload` reloads
+    that session.
+
+==============================================================================
+CONFIGURATION                                          *outpost-configuration*
+
+Options go to `require("outpost").setup()` or into the global |g:outpost|
+table. Defaults: >lua
+    require("outpost").setup({
+        -- Neovim release tag to run on hosts; nil means "same as local"
+        -- ("nightly" when the local Neovim is a development build)
+        nvim_version = nil,
+        -- where hosts download Neovim from (a mirror, or file:// for hosts
+        -- without internet); takes the release tag and "x86_64" or "arm64"
+        nvim_download_url =
+            "https://github.com/neovim/neovim/releases/download/%s/nvim-linux-%s.tar.gz",
+        -- NVIM_APPNAME of the remote Neovim (names its directories)
+        appname = "outpost",
+        -- where :Outpost connect shows the remote UI:
+        --   "replace"   this window becomes the remote session (Neovim 0.12+;
+        --               older versions fall back to "tab"). The local Neovim
+        --               exits, so it refuses while buffers are unsaved.
+        --   "tab"       a terminal tab inside this Neovim
+        --   "external"  a new terminal window (see terminal_cmd)
+        open = "replace",
+        -- reuse one ssh connection per host for outpost's own calls
+        ssh_multiplex = true,
+        -- sessions may paste from this machine's clipboard (|outpost-clipboard|)
+        local_clipboard = true,
+        -- sessions may open web links on this machine (|outpost-open|)
+        local_open = true,
+        -- reopen a session's tabs, windows and files when it starts again
+        restore_layout = true,
+        -- terminal used when open = "external"
+        terminal_cmd = { "alacritty", "-e" },
+        -- extra arguments for every ssh call
+        ssh_options = { "-o", "BatchMode=yes", "-o", "ConnectTimeout=15" },
+        sync = {
+            -- ship the local Neovim config
+            config = true,
+            -- directory to ship; nil means stdpath("config")
+            config_dir = nil,
+            -- rsync exclude patterns inside that directory
+            exclude = { ".git/" },
+            -- executables to ship when they are statically linked
+            tools = { "rg", "fd", "fzf", "lazygit", "delta", "zoxide", "eza", "bat" },
+        },
+    })
+<
+                                                                   *g:outpost*
+`vim.g.outpost` may hold the same table; `setup()` arguments win over it.
+
+==============================================================================
+WHAT HAPPENS ON THE HOST                               *outpost-remote-layout*
+
+The remote Neovim runs with `NVIM_APPNAME=outpost`, so it has its own
+directories and never reads or writes the host's own Neovim config:
+
+    ~/.config/outpost/              your synced config
+    ~/.local/share/outpost/         its data directory (plugins)
+    ~/.local/state/outpost/         its state
+    ~/.cache/outpost/               its cache
+    ~/.local/share/outpost/host/    outpost's own files:
+        nvim/<version>/             Neovim releases
+        bin/                        shipped tools, first on its PATH
+        runtime/outpost.lua         loaded at startup (clipboard setup)
+        run/                        session sockets and logs
+        stamp                       hash of the last sync
+
+Nothing else on the host is touched: not its shell config, its PATH or its
+`~/.config/nvim`. To remove outpost from a host, stop the sessions and delete
+the four `outpost` directories.
+
+Only tools that are statically linked and built for the host's architecture
+are shipped; `:checkhealth outpost` lists which ones qualify.
+
+==============================================================================
+SESSIONS                                                    *outpost-sessions*
+
+There is one session per host and directory. The remote Neovim keeps running
+when the display goes away, so reconnecting brings back the same buffers,
+windows and terminals.
+
+To leave a session running, close the display with |:detach| (or close the
+terminal or tab showing it).
+
+Note: quitting with `:q` or `:qa` in the remote UI quits the remote Neovim
+itself, which ends the session.
+
+A session is identified by the directory it was started in; `:cd` inside it
+does not change that.
+
+A session that does not answer within a few seconds is listed as "not
+responding". The other sessions on the host stay usable, and `:Outpost stop!`
+ends the stuck one.
+
+A session started before the last sync keeps running the older setup. This is
+reported when connecting and by |:Outpost-list|; |:Outpost-restart| applies
+the new one.
+
+                                                              *outpost-switch*
+Inside a session, `:Outpost` is provided by the session itself: it lists the
+other sessions running on that host and moves the display to the one you
+choose (`:Outpost switch {session}` does it directly). The last entry of the
+list, or `:Outpost open {dir}`, starts a session for another directory on that
+host and moves the display there. The session you leave keeps running. This uses the existing tunnel, so it is immediate. It needs
+Neovim 0.12 on the host, and a display that connected with this version of
+outpost. For a session on another host, detach and use |:Outpost| locally.
+
+                                                              *outpost-layout*
+A session saves its layout on the host as it changes: tabs, windows, open
+files and the working directory, in
+`~/.local/share/outpost/host/sessions/{session}.vim`. When a session for the
+same project starts again, after being stopped, restarted or killed, or after
+the host rebooted, it loads that layout. Terminals and plugin side panels
+are not restored. Disable with `restore_layout = false`.
+
+                                                             *outpost-recover*
+Unsaved changes come back too, when the session died rather than quit:
+Neovim keeps them in swap files, and a restored session reads them back into
+the files' buffers. Those buffers are marked as modified; nothing is written
+to the files until you save. You are told how many files this applied to.
+
+                                                           *outpost-reconnect*
+When the connection drops, the session keeps running. ssh keep-alives notice
+a dead link within about 15 seconds. The `outpost` shell command and the
+"tab" display reconnect by themselves. With the "replace" display the window
+closes, unless Neovim was started through `bin/outpost-nvim`: it tells a lost
+connection from a deliberate `:detach` or `:qa`, and in the first case
+reconnects to the same session in the same terminal. Use it in place of
+`nvim`, for example with `alias nvim=outpost-nvim`. Otherwise run |:Outpost|
+again and pick the session, listed first as running.
+
+==============================================================================
+CLIPBOARD                                                  *outpost-clipboard*
+
+The host has no display, so the remote Neovim copies through the OSC 52
+terminal sequence: yanks to `+` and `*` land in the local system clipboard if
+your terminal allows it. Pasting from those registers reads the local
+clipboard. This needs Neovim 0.12 or newer; with older versions the session
+keeps its own clipboard.
+
+                                                                *outpost-open*
+Web links opened in a session open in the browser on your machine: `gx`,
+anything else that uses |vim.ui.open()|, and programs in the session's
+terminals that call `xdg-open` or `$BROWSER` (command-line tools that log in
+through a browser, for example). Only `http` and `https` links are passed on.
+
+Both go through a small helper on your machine, started with each connection
+and reached through the same ssh connection. It answers those two requests
+and nothing else, and exits with the connection. Turn either off with
+`local_clipboard = false` or `local_open = false`.
+
+==============================================================================
+COMMAND LINE                                                     *outpost-cli*
+
+`bin/outpost` does the same from a shell, showing the remote Neovim in the
+current terminal: >sh
+    outpost myhost ~/projects/thing
+    outpost --sync myhost
+    outpost list myhost
+    outpost stop myhost thing-123456
+<
+The command line does not load your Neovim config. Its options come from an
+optional `outpost.lua` next to your `init.lua`, which returns the options
+table: >lua
+    return { sync = { tools = { "rg", "fd" } } }
+<
+==============================================================================
+HEALTH                                                        *outpost-health*
+
+`:checkhealth outpost` checks the local requirements and shows what would be
+shipped.
+
+==============================================================================
+LIMITS                                                        *outpost-limits*
+
+- Linux hosts only.
+- ssh must work without asking for a password or passphrase.
+- Port forwarding is not managed; use `ssh -L` next to it.
+- The Neovim download is not checksum-verified.
+
+vim:tw=78:ts=8:ft=help:norl:
