@@ -1092,4 +1092,30 @@ T["browse does not hold the editor up while the host answers"] = function()
     eq(notes[#notes], "cannot reach box")
 end
 
+T["the launcher is recognised whether it started this Neovim or its terminal half"] = function()
+    -- a real `nvim` in a terminal is two processes: the editor (where outpost
+    -- runs) is the child of the one the launcher started
+    local launcher = vim.uv.os_getpid()
+    local probe = vim.fn.tempname()
+    local script = ("vim.opt.rtp:prepend(%q) io.open(%q, 'w'):write(tostring(require('outpost')._launched_by(%d))) vim.cmd('qa!')"):format(
+        vim.fs.dirname(vim.fs.dirname(vim.fs.normalize(debug.getinfo(1, "S").source:sub(2)))),
+        probe,
+        launcher
+    )
+    -- directly: this Neovim is the parent
+    vim.system({ vim.v.progpath, "--clean", "--headless", "-c", "lua " .. script }):wait(10000)
+    eq(vim.fn.readfile(probe), { "true" })
+    -- the way a terminal runs it: a TUI whose editor child does the work
+    os.remove(probe)
+    local job = vim.fn.jobstart({ vim.v.progpath, "--clean", "-c", "lua " .. script }, { pty = true })
+    vim.wait(10000, function()
+        return vim.uv.fs_stat(probe) ~= nil and #vim.fn.readfile(probe) > 0
+    end, 50)
+    vim.fn.jobstop(job)
+    eq(vim.fn.readfile(probe), { "true" })
+    -- anyone further away is not the launcher
+    eq(require("outpost")._launched_by(1), false)
+    eq(require("outpost")._launched_by(nil), false)
+end
+
 return T

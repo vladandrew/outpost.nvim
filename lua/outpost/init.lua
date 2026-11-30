@@ -311,6 +311,25 @@ local function handover_blocker()
     end
 end
 
+---Whether this Neovim was started by the process with id `pid`. Neovim is two
+---processes: the one in the terminal (started by the launcher), and the
+---editor it runs as its child, where this code runs. So: the parent, or the
+---parent's parent.
+---@param pid? string|integer
+---@return boolean
+function M._launched_by(pid)
+    pid = tonumber(pid)
+    if not pid then
+        return false
+    end
+    local parent = vim.uv.os_getppid()
+    if parent == pid then
+        return true
+    end
+    local ok, info = pcall(vim.api.nvim_get_proc, parent)
+    return ok and type(info) == "table" and info.ppid == pid
+end
+
 ---With `open = "external"`: a terminal command that ends sooner than this
 ---many seconds is taken to have passed the window on, not closed it.
 M.external_min_seconds = 2
@@ -336,7 +355,7 @@ local function open(conn)
         -- It names the record after itself, so a record path inherited by a
         -- Neovim started further down (in a terminal of that one) is not used.
         local record = vim.env.OUTPOST_HANDOVER ---@type string?
-        if record and record:match("handover%-(%d+)$") ~= tostring(vim.uv.os_getppid()) then
+        if record and not M._launched_by(record:match("handover%-(%d+)$")) then
             record = nil
         end
         if record and record ~= "" then
