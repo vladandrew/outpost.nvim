@@ -154,3 +154,7 @@ The suite needs no server. `tests/test_e2e.lua` runs the whole flow
 (provisioning, sync, sessions, the tunnel) against a stand-in host:
 `tests/fake-ssh/ssh` replaces `ssh` and runs the remote side in a temporary
 home directory on the same machine. It needs `rsync` and `tar`.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
