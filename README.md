@@ -2,6 +2,8 @@
 
 Your Neovim, running on a remote machine, like VS Code Remote.
 
+![outpost.nvim: open a project on a remote host, open a second one, switch between them, quit and reconnect later](assets/demo.gif)
+
 `outpost` opens a project on a remote host in your own Neovim setup. The editor
 (config, plugins, language servers, terminals) runs on the host as a headless
 Neovim. It is the model VS Code Remote uses, built on Neovim's
