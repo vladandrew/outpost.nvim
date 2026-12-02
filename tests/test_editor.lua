@@ -581,7 +581,7 @@ T["pick"]["opens at once, and looks the sessions up in the background for the ne
         shown_after = (vim.uv.hrtime() - t) / 1e6
     end
     outpost.pick()
-    eq(items ~= nil and shown_after < 200, true) -- not waiting for the host
+    eq(items ~= nil and shown_after < outpost.pick_wait + 150, true) -- not waiting for a slow host
     eq(#items, 1) -- nothing known about its sessions yet
 
     vim.wait(3000, function()
@@ -591,6 +591,25 @@ T["pick"]["opens at once, and looks the sessions up in the background for the ne
     outpost.pick()
     eq(items[1].label, "box  /srv/web  (running)")
     eq(items[1].session, "web-2")
+end
+
+T["pick"]["a host that answers quickly: shows what is running now"] = function()
+    os.remove(vim.fs.joinpath(vim.fn.stdpath("state"), "outpost-recent.json"))
+    outpost.remember("box", "/srv/app")
+    require("outpost.util").ssh_hosts = function()
+        return {}
+    end
+    remote.list = function()
+        local co = coroutine.running()
+        vim.defer_fn(function()
+            coroutine.resume(co)
+        end, 50)
+        coroutine.yield()
+        return { { name = "web-2", dir = "/srv/web", uis = 0 }, { name = "api-3", dir = "/srv/api", uis = 0 } }
+    end
+    local offered = answer_selects({ "(cancel)" })
+    outpost.pick()
+    eq(offered[1].labels, { "box  /srv/web  (running)", "box  /srv/api  (running)", "box  /srv/app" })
 end
 
 T["pick"]["sessions seen a while ago say when, and an unreachable host keeps what was seen"] = function()

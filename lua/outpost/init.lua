@@ -657,6 +657,11 @@ end
 ---projects. Asking every host in ~/.ssh/config would make the picker slow.
 M.pick_hosts = 3
 
+---How long the picker waits for those hosts before it opens (ms). Over a
+---connection that is still open they usually answer in time, and the menu shows
+---what is running now; otherwise it opens with what was seen last time.
+M.pick_wait = 300
+
 ---Sessions seen on each host the last time it was asked, kept between runs:
 ---the picker shows these at once instead of waiting for the hosts.
 ---@return string
@@ -738,9 +743,11 @@ local function age(time)
 end
 
 ---Pick what to open: a running session to reattach to, a recent project, or
----a host to type a directory for. The menu opens at once, with the sessions
----seen last time; the hosts are asked again in the background, which also
----opens the ssh connection that connecting then reuses.
+---a host to type a directory for. The recent hosts are asked which sessions
+---are running; the menu waits a moment for the answer (`pick_wait`), and
+---otherwise opens with the sessions seen last time while the hosts are still
+---asked in the background. That also opens the ssh connection that connecting
+---then reuses.
 function M.pick()
     M._pick()
 end
@@ -756,10 +763,17 @@ function M._pick()
             table.insert(hosts, r.host)
         end
     end
-    local known = M._known_sessions()
+    local fresh = false
     util.async(function()
         M._refresh_sessions(hosts)
+        fresh = true
     end)
+    if #hosts > 0 then
+        vim.wait(M.pick_wait, function()
+            return fresh
+        end, 10)
+    end
+    local known = M._known_sessions()
     for _, host in ipairs(hosts) do
         local entry = known[host] or {}
         local ago = age(entry.time)
